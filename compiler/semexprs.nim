@@ -1440,6 +1440,21 @@ proc readTypeParameter(c: PContext, typ: PType,
 
   return nil
 
+proc checkLeakedCompileTimeLocal(c: PContext; n: PNode; s: PSym) =
+  ## A local of a macro (or of a `.compileTime` proc) only exists while the
+  ## macro runs. It can leak into the macro's output via `quote` without
+  ## backticks (bug #24641); such a use cannot refer to anything.
+  if sfGlobal in s.flags or s.owner == nil: return
+  let o = s.owner
+  if not (o.kind == skMacro or (o.kind in routineKinds and sfCompileTime in o.flags)):
+    return
+  var x = getCurrOwner(c)
+  while x != nil and x.kind != skModule:
+    if x == o: return
+    x = x.owner
+  localError(c.config, n.info, "'$1' is a local symbol of '$2' and cannot be used outside of it; " %
+    [s.name.s, o.name.s] & "use backticks to insert its value via 'quote'")
+
 proc semSym(c: PContext, n: PNode, sym: PSym, flags: TExprFlags): PNode =
   result = nil
   assert n.kind in nkIdentKinds + {nkDotExpr}
@@ -1497,6 +1512,7 @@ proc semSym(c: PContext, n: PNode, sym: PSym, flags: TExprFlags): PNode =
     elif sfGenSym in s.flags:
       # the owner should have been set by now by addParamOrResult
       internalAssert c.config, s.owner != nil
+    checkLeakedCompileTimeLocal(c, n, s)
     result = newSymNode(s, n.info)
   of skVar, skLet, skResult, skForVar:
     if s.magic == mNimvm:
@@ -1505,6 +1521,7 @@ proc semSym(c: PContext, n: PNode, sym: PSym, flags: TExprFlags): PNode =
     if n.kind != nkDotExpr: # dotExpr is already checked by builtinFieldAccess
       markUsed(c, n.info, s)
     onUse(n.info, s)
+    checkLeakedCompileTimeLocal(c, n, s)
     result = newSymNode(s, n.info)
     # We cannot check for access to outer vars for example because it's still
     # not sure the symbol really ends up being used:
