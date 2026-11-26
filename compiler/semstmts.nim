@@ -1160,28 +1160,31 @@ proc semForVars(c: PContext, n: PNode; flags: TExprFlags): PNode =
       if n[i].kind == nkVarTuple:
         var mutable = false
         var isLent = false
-        case iter[i].kind
+        # do not skip the modifier in place: `iter` is the iterator's
+        # return type and shared by every loop over it (bug #25911)
+        var elem = iter[i]
+        case elem.kind
         of tyVar:
           mutable = true
-          iter[i] = iter[i].skipTypes({tyVar})
+          elem = elem.skipTypes({tyVar})
         of tyLent:
           isLent = true
-          iter[i] = iter[i].skipTypes({tyLent})
+          elem = elem.skipTypes({tyLent})
         else: discard
 
-        if n[i].len-1 != iter[i].len:
+        if n[i].len-1 != elem.len:
           localError(c.config, n[i].info, errWrongNumberOfVariables)
         for j in 0..<n[i].len-1:
           var v = symForVar(c, n[i][j])
           if getCurrOwner(c).kind == skModule: incl(v, sfGlobal)
           if mutable:
             v.typ = newTypeS(tyVar, c)
-            v.typ.add iter[i][j]
+            v.typ.add elem[j]
           elif isLent:
             v.typ = newTypeS(tyLent, c)
-            v.typ.add iter[i][j]
+            v.typ.add elem[j]
           else:
-            v.typ = iter[i][j]
+            v.typ = elem[j]
           n[i][j] = newSymNode(v)
           if not isDiscardUnderscore(v): addDecl(c, v)
           elif v.owner == nil: setOwner(v, getCurrOwner(c))
