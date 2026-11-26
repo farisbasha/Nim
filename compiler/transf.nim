@@ -243,7 +243,13 @@ proc copyRoutineTypeHeader(c: PTransf; oldProc, newProc: PSym) =
         doAssert newParam.kind == nkSym
         newProc.typ.addParam newParam.sym
 
-proc transformVarSection(c: PTransf, v: PNode): PNode =
+proc introduceNewLocalVars(c: PTransf, n: PNode): PNode
+
+proc transformVarSection(c: PTransf, v: PNode; introduce = false): PNode =
+  ## With `introduce`, `v` belongs to a duplicated, already transformed
+  ## loop body and its initializers are processed by `introduceNewLocalVars`.
+  template transformInit(n: PNode): PNode =
+    if introduce: introduceNewLocalVars(c, n) else: transform(c, n)
   result = newTransNode(v)
   for i in 0..<v.len:
     var it = v[i]
@@ -262,13 +268,13 @@ proc transformVarSection(c: PTransf, v: PNode): PNode =
           defs.comment = it.comment
         defs[0] = x
         defs[1] = it[1]
-        defs[2] = transform(c, it[2])
+        defs[2] = transformInit(it[2])
         if x.kind == nkSym: x.sym.ast = defs[2]
         result[i] = defs
       else:
         # has been transformed into 'param.x' for closure iterators, so just
         # transform it:
-        result[i] = transform(c, it)
+        result[i] = transformInit(it)
     else:
       if it.kind != nkVarTuple:
         internalError(c.graph.config, it.info, "transformVarSection: not nkVarTuple")
@@ -279,10 +285,10 @@ proc transformVarSection(c: PTransf, v: PNode): PNode =
           c.transCon.mapping[it[j].sym.itemId] = x
           defs[j] = x
         else:
-          defs[j] = transform(c, it[j])
+          defs[j] = transformInit(it[j])
       assert(it[^2].kind == nkEmpty)
       defs[^2] = newNodeI(nkEmpty, it.info)
-      defs[^1] = transform(c, it[^1])
+      defs[^1] = transformInit(it[^1])
       result[i] = defs
 
 proc transformConstSection(c: PTransf, v: PNode): PNode =
@@ -379,7 +385,7 @@ proc introduceNewLocalVars(c: PTransf, n: PNode): PNode =
     # nothing to be done for leaves:
     result = n
   of nkVarSection, nkLetSection:
-    result = transformVarSection(c, n)
+    result = transformVarSection(c, n, introduce = true)
   of nkClosure:
     # it can happen that for-loop-inlining produced a fresh
     # set of variables, including some computed environment
@@ -391,6 +397,14 @@ proc introduceNewLocalVars(c: PTransf, n: PNode): PNode =
       result = newTransNode(n)
       result[0] = n[0]
       result[1] = transformSymAux(c, a)
+    elif n[0].kind != nkSym:
+      # the closure of a lambda without an environment (at the top level,
+      # it accesses the global loop variables directly): the lambda is
+      # defined right here, but the duplicated loop body refers to fresh
+      # variables. So the lambda needs to be duplicated too (bug #25122):
+      result = newTransNode(n)
+      result[0] = introduceNewLocalVars(c, n[0])
+      result[1] = a
     else:
       result = n
   of nkLambdaKinds, nkProcDef, nkFuncDef, nkMethodDef, nkConverterDef: # todo optimize nosideeffects?
